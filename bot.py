@@ -1,7 +1,7 @@
 """
-Telegram-бот для записи в салон красоты.
+Telegram-бот для записи в салон красоты (версия для Render.com).
 Запуск: python bot.py
-Переменные окружения: BOT_TOKEN, ADMIN_ID
+Переменные окружения: BOT_TOKEN, ADMIN_ID, PORT (Render задаёт сам)
 """
 import asyncio
 import calendar
@@ -17,6 +17,7 @@ from aiogram.types import (
     Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton,
     FSInputFile
 )
+from aiohttp import web
 
 try:
     from dotenv import load_dotenv
@@ -25,10 +26,11 @@ except ImportError:
     pass
 
 # ---------- Конфиг ----------
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 if not BOT_TOKEN:
     raise ValueError("Переменная окружения BOT_TOKEN не задана")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip())
 if not ADMIN_ID:
     raise ValueError("Переменная окружения ADMIN_ID не задана")
 
@@ -278,7 +280,15 @@ async def choose_service(callback: CallbackQuery, state: FSMContext):
                 parse_mode="HTML"
             )
         except Exception:
-            pass
+            await callback.bot.send_message(
+                callback.from_user.id,
+                f"{name}\n{desc}\n\n💰 Цена: {price}₽\n⏱ Длительность: {dur} мин"
+            )
+    else:
+        await callback.bot.send_message(
+            callback.from_user.id,
+            f"{name}\n{desc}\n\n💰 Цена: {price}₽\n⏱ Длительность: {dur} мин"
+        )
     today = date_type.today()
     cal_kb = build_calendar(today.year, today.month, get_work_days())
     await callback.bot.send_message(callback.from_user.id, "Выберите дату:", reply_markup=cal_kb)
@@ -571,9 +581,7 @@ async def set_hours_input(message: Message, state: FSMContext):
     except Exception as e:
         await message.answer(f"❌ Ошибка: {e}")
 
-async def admin_services(callback: CallbackQuery):
-    if callback.from_user.id != ADMIN_ID:
-        return
+async def _render_services(message):
     services = get_services()
     if not services:
         text = "Услуг пока нет."
@@ -586,7 +594,12 @@ async def admin_services(callback: CallbackQuery):
         kb.append([InlineKeyboardButton(text=f"🗑 Удалить №{sid}", callback_data=f"admin_srv_del_{sid}")])
     kb.append([InlineKeyboardButton(text="➕ Добавить услугу", callback_data="admin_srv_add")])
     kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin_menu")])
-    await callback.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    await message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+async def admin_services(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return
+    await _render_services(callback.message)
     await callback.answer()
 
 async def admin_srv_add_start(callback: CallbackQuery, state: FSMContext):
@@ -619,7 +632,20 @@ async def admin_srv_del(callback: CallbackQuery):
     sid = int(callback.data.split("_")[-1])
     delete_service(sid)
     await callback.answer("Удалено")
-    await admin_services(callback)
+    await _render_services(callback.message)
+
+# ---------- Веб-сервер для Render ----------
+async def health_check(request):
+    return web.Response(text="Bot is running")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", "8080"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
 
 # ---------- Запуск ----------
 async def main():
@@ -654,6 +680,8 @@ async def main():
     dp.message.register(set_days_input, StateFilter(AdminSettings.waiting_days))
     dp.message.register(set_hours_input, StateFilter(AdminSettings.waiting_hours))
     dp.message.register(admin_srv_add_input, StateFilter(AdminService.waiting_input))
+
+    asyncio.create_task(start_web_server())
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
